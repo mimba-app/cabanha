@@ -37,4 +37,12 @@
 - **Skills** (`.claude/skills/`): `nova-migration-tenant` (migration que reflete em todos os tenants). *(Planejadas: `deploy`, `testar-provisionamento`.)*
 
 ## Estado e continuidade
-`HANDOFF.md` = checkpoint atual (o que está feito/pendente). Memória do projeto (carregada automaticamente): `MEMORY.md` e arquivos ligados.
+**`docs/estado-atual.md` = checkpoint atual (leia primeiro): o que está no ar, lojas, pendências, contas, gotchas.** `HANDOFF.md` = histórico detalhado por frente (partes desatualizadas). Memória do projeto (carregada automaticamente): `MEMORY.md` e arquivos ligados. Contexto de negócio e decisões: Segundo Cérebro do Pedro em `~/Documents/Segundo Cerebro/negocios/mimba/`.
+
+## Regras operacionais aprendidas no lançamento (2026-08/09)
+- **Antes de qualquer build de loja:** `npm run sync:ios` e `npm run sync:android` dentro de `mobile/` (o bundle nativo não se atualiza sozinho). `versionCode` (Android) e `CURRENT_PROJECT_VERSION` (iOS) só sobem, em qualquer faixa.
+- **Nunca `display:none` em `<input type="file">`** (derruba o picker de câmera no iPad). Nada de troca de plano ou pagamento visível quando `window.Capacitor` existe (Apple 3.1.1).
+- **Migration com função:** `DROP FUNCTION IF EXISTS <assinatura antiga>` antes de recriar com outra assinatura; `coalesce(enum, '')` precisa de `::text`.
+- **Dado inserido por SQL** não recalcula campos derivados do app (`animais.prox_vac`, `val_exame`): sincronizar.
+- **Senhas e keystores nunca no repo nem no chat.** Contas de teste das lojas: só e-mails aqui, senhas no App Store Connect.
+- **ABCCC exige reCAPTCHA** desde 01/10/2026: não tentar contornar; ver `docs/estado-atual.md` seção 6.

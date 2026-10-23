@@ -1,5 +1,10 @@
 # Handoff — Mimba · checkpoint 2026-08-02
 
+> ## ⚠️ LEIA PRIMEIRO: `docs/estado-atual.md` (checkpoint 2026-10-23)
+> Este arquivo virou **histórico detalhado por frente** (cresceu por camadas desde julho; várias seções estão
+> desatualizadas e algumas avisam isso). O estado atual consolidado (lançamento, lojas, ABCCC/reCAPTCHA,
+> pendências, contas e gotchas) está em **`docs/estado-atual.md`**. Se os dois discordarem, o `estado-atual.md` vence.
+
 > Documento de retomada. Condensa o que já foi construído e o que falta. **Não contém segredos.**
 
 ## Como retomar (2 trilhas)
