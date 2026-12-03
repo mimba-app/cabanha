@@ -4848,7 +4848,7 @@ function _rvRenderAnexos() {
       <span class="laudo-preview-icon">${_iconArquivo(a.tipo==='application/pdf'||a.nome.endsWith('.pdf'),22)}</span>
       <span class="laudo-preview-nome">${a.nome}</span>
       <span class="laudo-preview-size">${(a.tamanho/1024).toFixed(0)} KB</span>
-      <button class="laudo-badge" onclick="abrirLaudo(_rvAnexos[${i}].b64,_rvAnexos[${i}].nome,_rvAnexos[${i}].tipo)" style="padding:2px 7px">👁 Ver</button>
+      <button class="laudo-badge" onclick="abrirLaudoReg(_rvAnexos[${i}])" style="padding:2px 7px">👁 Ver</button>
       <span class="laudo-preview-rm" onclick="_rvAnexos.splice(${i},1);_rvRenderAnexos()">${_iconFechar(12)}</span>
     </div>`).join('');
 }
@@ -5231,7 +5231,7 @@ function _renderExameAnexos() {
       <span class="laudo-preview-icon">${_iconArquivo(a.tipo==='application/pdf'||a.nome.endsWith('.pdf'),22)}</span>
       <span class="laudo-preview-nome">${a.nome}</span>
       <span class="laudo-preview-size">${(a.tamanho/1024).toFixed(0)} KB</span>
-      <button class="laudo-badge" onclick="abrirLaudo(_exameAnexos[${i}].b64,_exameAnexos[${i}].nome,_exameAnexos[${i}].tipo)" style="padding:2px 7px">👁 Ver</button>
+      <button class="laudo-badge" onclick="abrirLaudoReg(_exameAnexos[${i}])" style="padding:2px 7px">👁 Ver</button>
       <span class="laudo-preview-rm" onclick="_exameAnexos.splice(${i},1);_renderExameAnexos()" title="Remover">${_iconFechar(12)}</span>
     </div>`).join('');
 }
@@ -5282,6 +5282,80 @@ function salvarRegistroExame() {
   }
 }
 
+
+// ── Laudos e fotos sob demanda (incidente 2026-12-03) ─────────────────────────
+// O banco guarda laudo_url como texto JSON {nome,tipo,tamanho,b64}. A RPC v2 manda o laudo sem o
+// "b64" e com "lazy": true; o conteúdo só é buscado quando o usuário abre o laudo.
+function _laudoDoBanco(v, tabela, id) {
+  if(!v) return null;
+  if(typeof v === 'object') return {...v, _tabela: tabela, _id: id};
+  if(typeof v !== 'string') return null;
+  if(v.startsWith('{')) { try { return {...JSON.parse(v), _tabela: tabela, _id: id}; } catch(e) {} }
+  if(v.startsWith('data:')) return {b64: v, nome: 'laudo', tipo: v.slice(5, v.indexOf(';'))};
+  return {url: v, nome: 'laudo'};
+}
+// undefined = não mexer na coluna (laudo ainda não carregado — regravar apagaria o original)
+function _laudoParaBanco(l) {
+  if(!l) return null;
+  if(typeof l === 'string') return l;
+  if(l.lazy && !l.b64) return undefined;
+  if(l.url && !l.b64) return l.url;
+  const {_tabela, _id, lazy, ...resto} = l;
+  return JSON.stringify(resto);
+}
+function _renderLaudoNaJanela(win, b64, nome, tipo) {
+  const isPdf = tipo === 'application/pdf' || (nome||'').toLowerCase().endsWith('.pdf');
+  if(isPdf) {
+    // PDF via blob URL: data: URL grande em iframe não abre no Chrome do Android
+    try {
+      const [cab, dados] = b64.split(',');
+      const bin = atob(dados); const arr = new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++) arr[i] = bin.charCodeAt(i);
+      win.location.href = URL.createObjectURL(new Blob([arr], {type: (cab.match(/data:([^;]+)/)||[])[1] || 'application/pdf'}));
+      return;
+    } catch(e) { /* cai no iframe abaixo */ }
+  }
+  const esc = t => String(t||'Laudo').replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+  win.document.open();
+  win.document.write(isPdf
+    ? `<html><head><title>${esc(nome)}</title></head><body style="margin:0;background:#333"><iframe src="${b64}" style="width:100%;height:100vh;border:none"></iframe></body></html>`
+    : `<html><head><title>${esc(nome)}</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#333;display:flex;align-items:center;justify-content:center;min-height:100vh"><img src="${b64}" style="max-width:100%;max-height:100vh"></body></html>`);
+  win.document.close();
+}
+async function abrirLaudoReg(l) {
+  if(!l) return;
+  if(typeof l === 'string') l = _laudoDoBanco(l);
+  if(!l) return;
+  if(l.url && !l.b64) { window.open(l.url, '_blank'); return; }
+  // Abre a janela já no clique: depois de um await o bloqueador de pop-up do celular barra
+  const win = window.open('', '_blank');
+  if(!win) { alert('Pop-up bloqueado. Permita pop-ups para visualizar o laudo.'); return; }
+  if(!l.b64) {
+    win.document.write('<p style="font-family:sans-serif;padding:2rem;color:#555">Carregando laudo…</p>');
+    if(!l.lazy || !l._tabela || !l._id) { win.document.body.innerHTML = '<p style="font-family:sans-serif;padding:2rem">Laudo indisponível.</p>'; return; }
+    const res = await _supa('GET', l._tabela, null, `?id=eq.${l._id}&select=laudo_url`);
+    const completo = _laudoDoBanco(res?.[0]?.laudo_url, l._tabela, l._id);
+    if(!completo?.b64) { win.document.body.innerHTML = '<p style="font-family:sans-serif;padding:2rem">Não foi possível carregar o laudo. Tente novamente.</p>'; return; }
+    l.b64 = completo.b64; l.nome = l.nome || completo.nome; l.tipo = l.tipo || completo.tipo; l.lazy = false;
+  }
+  _renderLaudoNaJanela(win, l.b64, l.nome, l.tipo);
+}
+// Fotos dos animais (foto_lazy) baixadas em lotes pequenos depois que o app já abriu.
+async function _carregarFotosAnimais() {
+  const pend = animais.filter(a => a.foto_lazy && a.db_id);
+  if(!pend.length) return;
+  for(let i = 0; i < pend.length; i += 3) {
+    const lote = pend.slice(i, i + 3);
+    let res = null;
+    try { res = await _supa('GET', 'animais', null, `?select=id,foto_url&id=in.(${lote.map(a => a.db_id).join(',')})`); } catch(e) {}
+    (res||[]).forEach(r => {
+      const a = animais.find(x => x.db_id === r.id);
+      // só preenche se ainda estiver pendente (o usuário pode ter trocado a foto no meio do caminho)
+      if(a && a.foto_lazy) { a.foto_url = r.foto_url || null; a.foto_lazy = false; }
+    });
+  }
+  if(document.getElementById('page-animais')?.classList.contains('active')) renderAnimais();
+}
 
 function abrirLaudo(b64, nome, tipo) {
   const win = window.open('', '_blank');
@@ -5542,7 +5616,7 @@ function renderHistVac() {
     const anexos = r.anexos || (r.laudo ? [r.laudo] : []);
     const docsBtns = anexos.length
       ? anexos.map((a,ai)=>`<button class="laudo-badge" style="margin:1px"
-          onclick="abrirLaudo(histVacinas[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.b64,histVacinas[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.nome,histVacinas[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.tipo)"
+          onclick="abrirLaudoReg(histVacinas[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'})"
           title="${a.nome}">${_iconArquivo(a.tipo==='application/pdf'||a.nome?.endsWith('.pdf'),13)} ${ai+1}</button>`).join('')
       : '<span style="font-size:11px;color:var(--text3)">—</span>';
     return`<tr>
@@ -5579,7 +5653,7 @@ function renderHistExam() {
     // Suporte a múltiplos anexos (campo anexos) ou legado (campo laudo)
     const anexos = r.anexos || (r.laudo ? [r.laudo] : []);
     const docsBtns = anexos.length
-      ? anexos.map((a,ai)=>`<button class="laudo-badge" style="margin:1px" onclick="abrirLaudo(histExames[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.b64, histExames[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.nome, histExames[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'}.tipo)" title="${a.nome}">
+      ? anexos.map((a,ai)=>`<button class="laudo-badge" style="margin:1px" onclick="abrirLaudoReg(histExames[${r._idx}][${r._ri}].${r.anexos?`anexos[${ai}]`:'laudo'})" title="${a.nome}">
           ${_iconArquivo(a.tipo==='application/pdf'||a.nome?.endsWith('.pdf'),13)} ${ai+1}
         </button>`).join('')
       : '<span style="font-size:11px;color:var(--text3)">—</span>';
@@ -6388,7 +6462,7 @@ function renderAIELista() {
       else if(d<0)                { statusCls='br'; statusTxt=`Vencido ${Math.abs(d)}d`; }
       else if(d<=30)              { statusCls='ba'; statusTxt=`Vence em ${d}d`; }
       const laudoBtn = r.laudo
-        ? `<button class="laudo-badge" onclick="abrirLaudo(registrosAIE[${r._i}].laudo.b64, registrosAIE[${r._i}].laudo.nome, registrosAIE[${r._i}].laudo.tipo)">📎 Laudo</button>`
+        ? `<button class="laudo-badge" onclick="abrirLaudoReg(registrosAIE[${r._i}].laudo)">📎 Laudo</button>`
         : '<span style="font-size:11px;color:var(--text3)">—</span>';
       return `<tr>
         <td style="padding:7px 10px;font-weight:700">${r.nomeAnimal}<br><span style="font-size:10px;color:var(--text2);font-weight:400">${r.registro||'—'} · ${r.pelagem||'—'}</span></td>
@@ -6996,6 +7070,7 @@ async function salvarEdicaoAnimal() {
   a.castrado = !!document.getElementById('ed-castrado')?.checked;
   a.qtd_coberturas_padrao = parseInt(document.getElementById('ed-qtdcob')?.value || '120');
   a.foto_url = document.getElementById('ed-foto-b64')?.value || null;
+  if(a.foto_url) a.foto_lazy = false; // foto nova escolhida na edição: essa passa a valer
   a.status_cadastro = document.getElementById('ed-status-cadastro')?.value || a.status_cadastro || 'ativo';
   // Persistir no banco — só volta pro modo leitura se o banco confirmou de verdade; se falhar
   // (sessão, rede), o formulário continua editável com os dados preenchidos pra tentar de novo,
@@ -15788,7 +15863,13 @@ async function _sincronizarAoLogin(opts) {
     // por causa dos headers Accept-Profile/Content-Profile — ~24 idas-e-voltas
     // de rede reais (300-850ms cada, medido) mesmo o banco respondendo em
     // poucos ms. carregar_dados_cabanha() busca tudo no servidor numa RPC só.
-    const bootstrap = await _rpc('carregar_dados_cabanha', { p_tenant_id: TENANT_INFO?.tenant_id });
+    // v2 (incidente 2026-12-03): igual à v1, mas sem o base64 de laudos (vacinacoes/exames.laudo_url)
+    // e fotos (animais.foto_url) — a Mãe de Deus chegou a 42 MB por bootstrap e estourava o
+    // statement_timeout (8s), abrindo o app vazio. Laudos vêm com "lazy": true e são buscados ao
+    // abrir (abrirLaudoReg); fotos vêm com foto_lazy e carregam em segundo plano (_carregarFotosAnimais).
+    // Cai na v1 se a v2 ainda não existir no banco (deploy do front antes da migration).
+    const bootstrap = (await _rpc('carregar_dados_cabanha_v2', { p_tenant_id: TENANT_INFO?.tenant_id }))
+                   || (await _rpc('carregar_dados_cabanha', { p_tenant_id: TENANT_INFO?.tenant_id }));
     if(!bootstrap) throw new Error('Falha ao carregar dados da cabanha.');
 
     // 1. Animais
@@ -15807,6 +15888,7 @@ async function _sincronizarAoLogin(opts) {
         receptora: !!a.receptora,
         receptora_externa: !!a.receptora_externa,
         foto_url: a.foto_url || null,
+        foto_lazy: !!a.foto_lazy, // foto ainda não baixada (v2) — nunca regravar foto_url enquanto true
         status_cadastro: a.status_cadastro || 'ativo',
         ativo: a.ativo,
         confirmacao_status: a.confirmacao_status || 'em_desenvolvimento',
@@ -15842,7 +15924,7 @@ async function _sincronizarAoLogin(opts) {
           vacina: v.vacina, vet: v.vet, dose: v.dose||'',
           obs: v.obs||'', isAIE: v.is_aie,
           aieResultado: v.aie_resultado, aieNum: v.aie_num, aieLab: v.aie_lab,
-          laudo: v.laudo_url||null
+          laudo: _laudoDoBanco(v.laudo_url, 'vacinacoes', v.id)
         });
       });
     }
@@ -15859,7 +15941,7 @@ async function _sincronizarAoLogin(opts) {
           vet: e.vet||'', numLaudo: e.num_laudo||'',
           resultado: e.resultado, validade: e.validade||'',
           motivo: e.motivo||'', obs: e.obs||'',
-          laudo: e.laudo_url||null
+          laudo: _laudoDoBanco(e.laudo_url, 'exames', e.id)
         });
       });
     }
@@ -16241,6 +16323,7 @@ async function _sincronizarAoLogin(opts) {
     const _paginaAtivaAoTerminarSync = document.querySelector('.page.active');
     if(_paginaAtivaAoTerminarSync) showPage(_paginaAtivaAoTerminarSync.id.replace('page-',''));
     _gerarPendenciasAnimaisAtivos();
+    _carregarFotosAnimais(); // sem await: fotos chegam depois, sem segurar a abertura do app
     _mostrarStatusSync('✅ Dados sincronizados', 'green');
     // Onboarding (index-7.html, 2026-08-27): só pra quem ainda não completou/pulou,
     // e só pro admin (é ele quem configura a cabanha) — nunca interrompe um convidado
@@ -16284,7 +16367,8 @@ async function _dbSalvarAnimal(a, idx) {
     qtd_coberturas_padrao: a.qtd_coberturas_padrao ?? 120,
     receptora: !!a.receptora,
     receptora_externa: !!a.receptora_externa,
-    foto_url: a.foto_url || null,
+    // foto ainda não baixada (foto_lazy): omite o campo pra não apagar a foto real no banco
+    foto_url: (a.foto_lazy && !a.foto_url) ? undefined : (a.foto_url || null),
     status_cadastro: a.status_cadastro || 'ativo',
     piquete_id: a.piquete_id || null,
     confirmacao_status: a.confirmacao_status || 'em_desenvolvimento',
@@ -16360,7 +16444,7 @@ async function _dbSalvarVacina(reg, animalIdx) {
     aie_resultado: reg.aieResultado||null,
     aie_num: reg.aieNum||null, aie_lab: reg.aieLab||null,
     obs: reg.obs||null,
-    laudo_url: reg.laudo?.url||reg.laudo||null,
+    laudo_url: _laudoParaBanco(reg.laudo), // undefined = laudo não carregado → JSON.stringify omite, PATCH não mexe
     criado_por: usuarioAtual?.db_id || null
   };
   if(reg.db_id) {
@@ -16384,7 +16468,7 @@ async function _dbSalvarExame(reg, animalIdx) {
     resultado: reg.resultado||'PENDENTE',
     validade: reg.validade||null, motivo: reg.motivo||null,
     obs: reg.obs||null,
-    laudo_url: reg.laudo?.url||reg.laudo||null,
+    laudo_url: _laudoParaBanco(reg.laudo), // undefined = laudo não carregado → JSON.stringify omite, PATCH não mexe
     criado_por: usuarioAtual?.db_id || null
   };
   if(reg.db_id) {
